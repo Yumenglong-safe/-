@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1.0">
+  <title>声音监测器</title>
+  <style>
+    *{box-sizing:border-box;margin:0;padding:0;font-family:Arial, sans-serif}
+    body{
+      min-height:100vh;
+      display:flex;
+      flex-direction:column;
+      align-items:center;
+      justify-content:flex-start;
+      background:linear-gradient(135deg,#0f1a30,#1a2b4a);
+      color:#fff;
+      padding:24px;
+    }
+    .header{text-align:center;margin:20px 0 30px;width:100%}
+    h1{
+      font-size:2.8rem;
+      background:linear-gradient(to right,#a5d8ff,#74c0fc);
+      -webkit-background-clip:text;background-clip:text;color:transparent;
+      letter-spacing:2px;
+      margin-bottom:8px;
+    }
+    .subtitle{font-size:1.1rem;color:#a5d8ff;margin-bottom:16px}
+    .container{width:100%;max-width:900px;display:flex;flex-direction:column;align-items:center}
+    .monitor-box{
+      width:100%;
+      background:rgba(16,42,67,0.8);
+      border:3px solid #4dabf7;border-radius:16px;padding:28px;text-align:center;
+      box-shadow:0 0 30px rgba(77,171,247,0.2);position:relative;overflow:hidden;margin-bottom:28px;
+    }
+    .timer{font-size:3.2rem;font-weight:bold;margin:6px 0;color:#a5d8ff;text-shadow:0 0 10px #4dabf7}
+    .volume-display{font-size:1.6rem;margin:6px 0;color:#ffd8a8;text-shadow:0 0 8px #ffa94d}
+    .progress-container{width:100%;height:18px;background:rgba(255,255,255,0.08);border-radius:10px;overflow:hidden;margin:14px 0}
+    .progress-bar{height:100%;width:0%;background:linear-gradient(to right,#51cf66,#94d82d);transition:width .15s ease}
+    .status{margin-top:8px;padding:8px;border-radius:8px;display:inline-block;color:#ffd700;text-shadow:0 0 8px #ffd700}
+    .controls{width:100%;margin-top:18px;background:rgba(16,42,67,0.85);border:2px solid #4dabf7;border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:12px}
+    .control-group{display:flex;align-items:center;justify-content:space-between;gap:12px}
+    label{font-size:1.05rem;color:#a5d8ff}
+    input[type="range"]{width:70%}
+    .btn{background:linear-gradient(to right,#4dabf7,#339af0);border:none;border-radius:50px;color:white;padding:10px 22px;font-size:1.05rem;font-weight:bold;cursor:pointer;box-shadow:0 5px 15px rgba(77,171,247,0.35);transition:all .18s ease}
+    .btn:active{transform:translateY(1px)}
+    .achievements{display:flex;flex-wrap:wrap;gap:12px;margin-top:22px;justify-content:center;min-height:72px}
+    .item{width:80px;height:80px;display:flex;align-items:center;justify-content:center;border-radius:12px;background:rgba(255,255,255,0.03);font-size:2rem}
+    .item.placeholder{color:#a5d8ff}
+    @media (max-width:768px){
+      h1{font-size:2.2rem}
+      .timer{font-size:2.6rem}
+      .item{width:72px;height:72px;font-size:1.6rem}
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <h1>声音监测器</h1>
+    <div class="subtitle">监测麦克风音量。保持音量低于阈值计时器会倒计时，超阈值会重置计时。</div>
+  </div>
+
+  <div class="container">
+    <div class="monitor-box">
+      <div id="timer" class="timer">01:00</div>
+      <div id="volumeDisplay" class="volume-display">音量：0%</div>
+      <div class="progress-container" aria-hidden="true">
+        <div id="progressBar" class="progress-bar"></div>
+      </div>
+      <div id="status" class="status" style="background:rgba(77,171,247,0.15);color:#4dabf7">等待开始</div>
+
+      <div class="controls" style="margin-top:18px">
+        <div class="control-group">
+          <label for="threshold">阈值</label>
+          <input id="threshold" type="range" min="5" max="80" value="45">
+          <div id="thresholdValue" style="min-width:52px;text-align:right;color:#ffd8a8">45</div>
+        </div>
+
+        <div class="control-group" style="justify-content:center">
+          <button id="startBtn" class="btn">开始监测</button>
+        </div>
+
+        <div class="achievements" id="achievements" aria-live="polite">
+          <!-- 成就会在这里渲染 -->
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // 状态变量
+    let audioContext = null;
+    let analyser = null;
+    let rafId = null;
+    let stream = null;
+    let isMonitoring = false;
+
+    let timeLeft = 60; // 初始 60 秒
+    let timerInterval = null;
+
+    let stars = 0, moons = 0, suns = 0, crowns = 0;
+
+    // DOM
+    const timerElem = document.getElementById('timer');
+    const volumeDisplay = document.getElementById('volumeDisplay');
+    const progressBar = document.getElementById('progressBar');
+    const statusElem = document.getElementById('status');
+    const thresholdSlider = document.getElementById('threshold');
+    const thresholdValue = document.getElementById('thresholdValue');
+    const startBtn = document.getElementById('startBtn');
+    const achievementsElem = document.getElementById('achievements');
+
+    thresholdValue.textContent = thresholdSlider.value;
+
+    thresholdSlider.addEventListener('input', function(){
+      thresholdValue.textContent = this.value;
+    });
+
+    startBtn.addEventListener('click', function(){
+      if (isMonitoring) stopMonitoring();
+      else startMonitoring();
+    });
+
+    function formatTime(sec){
+      const m = Math.floor(sec/60).toString().padStart(2,'0');
+      const s = (sec%60).toString().padStart(2,'0');
+      return m + ':' + s;
+    }
+
+    function updateTimerDisplay(){
+      timerElem.textContent = formatTime(timeLeft);
+      if (timeLeft <= 10) timerElem.classList.add('pulse'); else timerElem.classList.remove('pulse');
+    }
+
+    function startMonitoring(){
+      // 请求麦克风权限并启动分析 loop
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        statusElem.textContent = '浏览器不支持麦克风 API';
+        statusElem.style.background = 'rgba(250,82,82,0.2)';
+        return;
+      }
+      navigator.mediaDevices.getUserMedia({ audio: true }).then(s => {
+        stream = s;
+        audioContext = new (window.AudioContext || window.webkitAudioContext)();
+        const source = audioContext.createMediaStreamSource(stream);
+        analyser = audioContext.createAnalyser();
+        analyser.fftSize = 1024;
+        analyser.smoothingTimeConstant = 0.8;
+        source.connect(analyser);
+
+        isMonitoring = true;
+        startBtn.textContent = '停止监测';
+        statusElem.textContent = '监测中...';
+        statusElem.style.background = 'rgba(77,171,247,0.15)';
+        timeLeft = 60;
+        updateTimerDisplay();
+        startTimerInterval();
+        loopAnalyse();
+      }).catch(err => {
+        console.error('getUserMedia error:', err);
+        statusElem.textContent = '麦克风权限被拒绝或不可用';
+        statusElem.style.background = 'rgba(250,82,82,0.2)';
+      });
+    }
+
+    function stopMonitoring(){
+      isMonitoring = false;
+      startBtn.textContent = '开始监测';
+      statusElem.textContent = '已停止';
+      statusElem.style.background = 'rgba(77,171,247,0.08)';
+      cancelAnimationFrame(rafId);
+      rafId = null;
+      if (analyser) analyser.disconnect();
+      if (audioContext) {
+        audioContext.close().catch(()=>{});
+        audioContext = null;
+      }
+      if (stream) {
+        stream.getTracks().forEach(t => t.stop());
+        stream = null;
+      }
+      stopTimerInterval();
+      timeLeft = 60;
+      updateTimerDisplay();
+      progressBar.style.width = '0%';
+      volumeDisplay.textContent = '音量：0%';
+    }
+
+    function startTimerInterval(){
+      stopTimerInterval();
+      timerInterval = setInterval(()=>{
+        if (!isMonitoring) return;
+        timeLeft--;
+        if (timeLeft <= 0){
+          // 达成一次计时成功，奖励一个 star（并可能升级）
+          addStar();
+          timeLeft = 10; // 在原逻辑中短暂倒计时后继续
+        }
+        updateTimerDisplay();
+      },1000);
+    }
+
+    function stopTimerInterval(){
+      if (timerInterval) { clearInterval(timerInterval); timerInterval = null; }
+    }
+
+    function loopAnalyse(){
+      if (!isMonitoring || !analyser) return;
+      // 使用时域数据计算 RMS（音量）
+      const buf = new Uint8Array(analyser.fftSize);
+      analyser.getByteTimeDomainData(buf);
+      let sum = 0;
+      for (let i=0;i<buf.length;i++){
+        const v = (buf[i] - 128) / 128; // -1 .. 1
+        sum += v*v;
+      }
+      const rms = Math.sqrt(sum / buf.length); // 0 .. ~1
+      const percent = Math.round(rms * 100);
+      volumeDisplay.textContent = '音量：' + percent + '%';
+
+      // 进度条以音量百分比显示
+      progressBar.style.width = Math.min(percent,100) + '%';
+
+      // 阈值比较：阈值 slider 为 5..80（表示百分比）
+      const threshold = parseInt(thresholdSlider.value,10);
+      if (percent > threshold){
+        // 太响：重置计时
+        timeLeft = 60;
+        statusElem.textContent = '音量过高，计时已重置';
+        statusElem.style.background = 'rgba(250,82,82,0.28)';
+      } else {
+        statusElem.textContent = '安静中，计时进行';
+        statusElem.style.background = 'rgba(77,171,247,0.12)';
+      }
+
+      rafId = requestAnimationFrame(loopAnalyse);
+    }
+
+    // 成就系统：每 3 个星星 -> 月亮 -> 3 月亮 -> 太阳 -> 3 太阳 -> 冠冕 ...
+    function addStar(){
+      stars++;
+      updateAchievementsCounts();
+      updateAchievementsRender();
+      // 视觉提示
+      statusElem.textContent = '达成一次计时！已获得 1 星';
+      statusElem.style.background = 'rgba(51,217,178,0.18)';
+    }
+
+    function addMoon(){
+      moons++;
+      updateAchievementsCounts();
+      updateAchievementsRender();
+      statusElem.textContent = '获得月亮奖励';
+      statusElem.style.background = 'rgba(134,142,150,0.18)';
+    }
+
+    function addSun(){
+      suns++;
+      updateAchievementsCounts();
+      updateAchievementsRender();
+      statusElem.textContent = '获得太阳奖励';
+      statusElem.style.background = 'rgba(255,169,77,0.18)';
+    }
+
+    function addCrown(){
+      crowns++;
+      updateAchievementsCounts();
+      updateAchievementsRender();
+      statusElem.textContent = '获得皇冠！';
+      statusElem.style.background = 'rgba(255,215,0,0.18)';
+    }
+
+    function updateAchievementsCounts(){
+      // 每 3 stars -> +1 moon
+      if (stars >= 3){
+        stars -= 3;
+        addMoon();
+      }
+      // 每 3 moons -> +1 sun
+      if (moons >= 3){
+        moons -= 3;
+        addSun();
+      }
+      // 每 3 suns -> +1 crown
+      if (suns >= 3){
+        suns -= 3;
+        addCrown();
+      }
+    }
+
+    function updateAchievementsRender(){
+      achievementsElem.innerHTML = '';
+      for (let i=0;i<stars;i++){
+        const d = document.createElement('div'); d.className='item'; d.textContent='★'; d.title='星星';
+        achievementsElem.appendChild(d);
+      }
+      for (let i=0;i<moons;i++){
+        const d = document.createElement('div'); d.className='item'; d.textContent='☾'; d.title='月亮';
+        achievementsElem.appendChild(d);
+      }
+      for (let i=0;i<suns;i++){
+        const d = document.createElement('div'); d.className='item'; d.textContent='☼'; d.title='太阳';
+        achievementsElem.appendChild(d);
+      }
+      for (let i=0;i<crowns;i++){
+        const d = document.createElement('div'); d.className='item'; d.textContent='♛'; d.title='皇冠';
+        achievementsElem.appendChild(d);
+      }
+      // 如果一个都没有，显示占位
+      if (!stars && !moons && !suns && !crowns){
+        const p = document.createElement('div'); p.className='item placeholder'; p.textContent='?'; p.title='暂无成就';
+        achievementsElem.appendChild(p);
+      }
+    }
+
+    // 初始渲染
+    updateTimerDisplay();
+    updateAchievementsRender();
+
+    // 在页面卸载时清理
+    window.addEventListener('beforeunload', function(){
+      stopMonitoring();
+    });
+  </script>
+</body>
+</html>
